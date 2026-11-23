@@ -15,7 +15,7 @@
     "frequency_in": 1,
     "ganged_axes": 1,
     "auto_square": 1,
-    "digital_in": 8,
+    "digital_in": 12,
     "digital_out": 8,
     "analog_out": 1,
     "analog_pwm_out": 4,
