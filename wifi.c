@@ -55,10 +55,8 @@ typedef struct
 
 static int cyw43_if;
 static bool scan_in_progress = false;
-static char IPAddress[IP4ADDR_STRLEN_MAX], ap_if_name[NETIF_NAMESIZE] = "", sta_if_name[NETIF_NAMESIZE] = "";
 static wifi_settings_t wifi;
-static network_settings_t network;
-static network_services_t services = {0}, allowed_services;
+static network_services_t allowed_services;
 static ap_list_t ap_list = {0}, ap_list_found = {0};
 //static dns_server_t dns_server;
 static dhcp_server_t dhcp_server;
@@ -67,7 +65,7 @@ static on_report_options_ptr on_report_options;
 static on_execute_realtime_ptr on_execute_realtime;
 static on_stream_changed_ptr on_stream_changed;
 static char netservices[NETWORK_SERVICES_LEN] = "";
-static network_flags_t sta_status = {};
+static netadapter_t sta_ad, ap_ad;
 static uint32_t country_codes[] = {
     CYW43_COUNTRY_WORLDWIDE,
     CYW43_COUNTRY_AUSTRALIA,
@@ -129,7 +127,7 @@ static on_mqtt_client_connected_ptr on_client_connected;
 
 static void mqtt_connection_changed (bool connected)
 {
-    sta_status.mqtt_connected = connected;
+    sta_ad.status.mqtt_connected = connected;
 
     status_event_publish((network_flags_t){ .mqtt_connected = On });
 
@@ -182,28 +180,33 @@ static network_info_t *get_info (const char *interface)
 {
     static network_info_t info = {};
 
-    if(interface == sta_if_name || interface == ap_if_name) {
+    if(interface == sta_ad.if_name || interface == ap_ad.if_name) {
 
-        memcpy(&info.status, &network, sizeof(network_settings_t));
+        netadapter_t *adapter = interface == sta_ad.if_name ? &sta_ad : &ap_ad;
+
+        memcpy(&info.status, &adapter->cfg, sizeof(network_settings_t));
 
         uint8_t bmac[6];
 
         cyw43_wifi_get_mac(&cyw43_state, cyw43_if, bmac);
         sprintf(info.mac, MAC_FORMAT_STRING, bmac[0], bmac[1], bmac[2], bmac[3], bmac[4], bmac[5]);
     
-        strcpy(info.status.ip, IPAddress);
+        strcpy(info.status.ip, adapter->ip);
    
         if(info.status.ip_mode == IpMode_DHCP) {
             *info.status.gateway = '\0';
             *info.status.mask = '\0';
         }
 
-        info.wifi_mode = interface == sta_if_name ? WiFiMode_STA : WiFiMode_AP;
+        info.wifi_mode = interface == sta_ad.if_name ? WiFiMode_STA : WiFiMode_AP;
         info.interface = (const char *)interface;
         info.is_ethernet = false;
         info.link_up = false;
     //    info.mbps = 100;
-        info.status.services = services;
+        info.status.services = adapter->services;
+#if LWIP_ALTCP_TLS
+        info.tls = interface == sta_ad.if_name && !!sta_ad.tls;
+#endif
 
 #if MQTT_ENABLE
         networking_make_mqtt_clientid(info.mac, info.mqtt_client_id);
@@ -215,37 +218,17 @@ static network_info_t *get_info (const char *interface)
     return NULL;
 }
 
-#if MDNS_ENABLE
-
-static void mdns_device_info (struct mdns_service *service, void *txt_userdata)
-{
-    char build[20] = "build=";
-
-    strcat(build, uitoa(GRBL_BUILD));
-    mdns_resp_add_service_txtitem(service, "model=grblHAL", 13);
-    mdns_resp_add_service_txtitem(service, (char *)txt_userdata, strlen((char *)txt_userdata));
-    mdns_resp_add_service_txtitem(service, build, strlen(build));
-}
-
-static void mdns_service_info (struct mdns_service *service, void *txt_userdata)
-{
-    if(txt_userdata)
-        mdns_resp_add_service_txtitem(service, (char *)txt_userdata, strlen((char *)txt_userdata));
-}
-
-#endif
-
 static void status_event_out (void *data)
 {
-    networking.event(sta_if_name, (network_status_t){ .value = (uint32_t)data });
+    networking.event(sta_ad.if_name, (network_status_t){ .value = (uint32_t)data });
 }
 
 static void status_event_publish (network_flags_t changed)
 {
-    task_add_immediate(status_event_out, (void *)((network_status_t){ .changed = changed, .flags = sta_status }).value);
+    task_add_immediate(status_event_out, (void *)((network_status_t){ .changed = changed, .flags = sta_ad.status }).value);
 }
 
-static inline void services_poll (void)
+static inline void services_poll (network_services_t services)
 {
 #if TELNET_ENABLE
     if(services.telnet)
@@ -267,109 +250,24 @@ static inline void services_poll (void)
 
 static void lwIPHostTimerHandler (void *arg)
 {
-    if(services.mask)
-        sys_timeout(STREAM_POLL_INTERVAL, lwIPHostTimerHandler, NULL);
+    network_services_t *services = arg;
 
-    services_poll();
+    if(services->mask)
+        sys_timeout(STREAM_POLL_INTERVAL, lwIPHostTimerHandler, arg);
+
+    services_poll(*services);
 }
 
-static void start_services (void)
+static void start_services (struct netif *netif, netadapter_t *adapter)
 {
     cyw43_arch_lwip_begin();
-#if TELNET_ENABLE
-    if(network.services.telnet && !services.telnet)
-        services.telnet = telnetd_init(network.telnet_port);
-#endif
 
-#if WEBSOCKET_ENABLE
-    if(network.services.websocket && !services.websocket)
-        services.websocket = websocketd_init(network.websocket_port);
-#endif
-
-#if FTP_ENABLE
-    if(network.services.ftp && !services.ftp)
-        services.ftp = ftpd_init(network.ftp_port);
-#endif
-
-#if HTTP_ENABLE
-    if(network.services.http && !services.http) {
-        services.http = httpd_init(network.http_port);
-  #if WEBDAV_ENABLE
-        if(network.services.webdav && !services.webdav)
-            services.webdav = webdav_init();
-  #endif
-  #if SSDP_ENABLE
-        if(network.services.ssdp && !services.ssdp)
-            services.ssdp = ssdp_init(get_info(sta_if_name));
-  #endif
-    }
-#endif
-
-#if MQTT_ENABLE
-    if(wifi.mode == WiFiMode_STA && !sta_status.mqtt_connected)
-        mqtt_connect(get_info(sta_if_name), &network.mqtt);
-#endif
-
-#if MDNS_ENABLE
-    if(*network.hostname && network.services.mdns && !services.mdns) {
-
-        mdns_resp_init();
-
-        if((services.mdns = mdns_resp_add_netif(netif_default, network.hostname) == ERR_OK)) {
-
-            mdns_resp_add_service(netif_default, network.hostname, "_device-info", DNSSD_PROTO_TCP, 0, mdns_device_info, "version=" GRBL_VERSION);
-
-            if(services.http)
-                mdns_resp_add_service(netif_default, network.hostname, "_http", DNSSD_PROTO_TCP, network.http_port, mdns_service_info, "path=/");
-            if(services.webdav)
-                mdns_resp_add_service(netif_default, network.hostname, "_webdav", DNSSD_PROTO_TCP, network.http_port, mdns_service_info, "path=/");
-            if(services.websocket)
-                mdns_resp_add_service(netif_default, network.hostname, "_websocket", DNSSD_PROTO_TCP, network.websocket_port, mdns_service_info, NULL);
-            if(services.telnet)
-                mdns_resp_add_service(netif_default, network.hostname, "_telnet", DNSSD_PROTO_TCP, network.telnet_port, mdns_service_info, NULL);
-            if(services.ftp)
-                mdns_resp_add_service(netif_default, network.hostname, "_ftp", DNSSD_PROTO_TCP, network.ftp_port, mdns_service_info, "path=/");
-
-//            mdns_resp_announce(netif_default);
-        }
-    }
-#endif
-
-#if MODBUS_ENABLE & MODBUS_TCP_ENABLED
-    modbus_tcp_client_start();
-#endif
+    networking_start_services(netif, adapter);
 
 #if USE_LWIP_POLLING && (TELNET_ENABLE || WEBSOCKET_ENABLE || FTP_ENABLE)
-    sys_timeout(STREAM_POLL_INTERVAL, lwIPHostTimerHandler, NULL);
+    sys_timeout(STREAM_POLL_INTERVAL, lwIPHostTimerHandler, &adapter->services);
 #endif
     cyw43_arch_lwip_end();
-}
-
-static void stop_services (void)
-{
-    network_services_t running;
-
-    running.mask = services.mask;
-    services.mask = 0;
-
-#if xHTTP_ENABLE
-    if(running.http)
-        httpdaemon_stop();
-#endif
-#if TELNET_ENABLE
-    if(running.telnet)
-        telnetd_stop();
-#endif
-#if WEBSOCKET_ENABLE
-    if(running.websocket)
-        websocketd_stop();
-#endif
-#if SSDP_ENABLE
-    if(!running.ssdp)
-        ssdp_stop();
-#endif
-//    if(running.dns)
-//        dns_server_stop();
 }
 
 static int scan_result (void *env, const cyw43_ev_scan_result_t *result)
@@ -459,12 +357,12 @@ static void enet_poll (void *data)
 
     cyw43_arch_poll();
 #if !USE_LWIP_POLLING
-    services_poll();
+    services_poll(ap_ad.status.link_up ? ap_ad.services : sta_ad.services);
 #endif
 
     if((status = cyw43_tcpip_link_status(&cyw43_state, cyw43_if)) != last_status) {
 
-        sta_status.link_up = status == CYW43_LINK_UP;
+        sta_ad.status.link_up = status == CYW43_LINK_UP;
         last_status = status;
 
         switch(status) {
@@ -486,8 +384,8 @@ static void enet_poll (void *data)
                 if(wifi.mode == WiFiMode_AP) {
                     struct netif *netif = netif_default; //netif_get_by_index(0);
                     if(netif) {
-                        ip4addr_ntoa_r(netif_ip_addr4(netif), IPAddress, IP4ADDR_STRLEN_MAX);
-//                        start_services();
+                        ip4addr_ntoa_r(netif_ip_addr4(netif), ap_ad.ip, IP4ADDR_STRLEN_MAX);
+//                        start_services(netif, &ap_ad);
                     }
                 }
                 break;
@@ -545,19 +443,19 @@ static void netif_sta_status_callback (struct netif *netif)
 
         case CYW43_LINK_UP:
             if(netif->ip_addr.addr != 0) {
-                ip4addr_ntoa_r(netif_ip_addr4(netif), IPAddress, IP4ADDR_STRLEN_MAX);
-                start_services();
-                if(!sta_status.ip_aquired) {
-                    sta_status.link_up = sta_status.link_up = sta_status.ip_aquired = On;
+                ip4addr_ntoa_r(netif_ip_addr4(netif), sta_ad.ip, IP4ADDR_STRLEN_MAX);
+                start_services(netif, &sta_ad);
+                if(!sta_ad.status.ip_aquired) {
+                    sta_ad.status.link_up = sta_ad.status.link_up = sta_ad.status.ip_aquired = On;
                     status_event_publish((network_flags_t){ .link_up = On, .ip_aquired = On });
                 }
             }
             break;
 
         case CYW43_LINK_DOWN:
-            *IPAddress = '\0';
-            if(sta_status.ip_aquired) {
-                sta_status.link_up = sta_status.ip_aquired = Off;
+            *sta_ad.ip = '\0';
+            if(sta_ad.status.ip_aquired) {
+                sta_ad.status.link_up = sta_ad.status.ip_aquired = Off;
                 status_event_publish((network_flags_t){ .link_up = On, .ip_aquired = On });
             }
             task_add_immediate(report_plain, "WIFI STA DISCONNECTED");
@@ -565,9 +463,9 @@ static void netif_sta_status_callback (struct netif *netif)
 
         case CYW43_LINK_FAIL:
         case CYW43_LINK_BADAUTH:
-           *IPAddress = '\0';
-            if(sta_status.ip_aquired) {
-                sta_status.link_up = sta_status.ip_aquired = Off;
+            *sta_ad.ip = '\0';
+            if(sta_ad.status.ip_aquired) {
+                sta_ad.status.link_up = sta_ad.status.ip_aquired = Off;
                 status_event_publish((network_flags_t){ .link_up = On, .ip_aquired = On });
             }
             task_add_immediate(report_plain, "WIFI STA CONNECT FAILED");
@@ -600,20 +498,20 @@ static void link_sta_status_callback (struct netif *netif)
 
         case CYW43_LINK_UP:
             if(netif->ip_addr.addr != 0) {
-                ip4addr_ntoa_r(netif_ip_addr4(netif), IPAddress, IP4ADDR_STRLEN_MAX);
-                start_services();
+                ip4addr_ntoa_r(netif_ip_addr4(netif), sta_ad.ip, IP4ADDR_STRLEN_MAX);
+                start_services(netif, &sta_ad);
                 wifi_ap_scan();
-                if(!sta_status.ip_aquired) {
-                    sta_status.link_up = sta_status.ip_aquired = On;
+                if(!sta_ad.status.ip_aquired) {
+                    sta_ad.status.link_up = sta_ad.status.ip_aquired = On;
                     status_event_publish((network_flags_t){ .link_up = On, .ip_aquired = On });
                 }
             }
             break;
 
         case CYW43_LINK_DOWN:
-            *IPAddress = '\0';
-            if(sta_status.ip_aquired) {
-                sta_status.link_up = sta_status.ip_aquired = Off;
+            *sta_ad.ip = '\0';
+            if(sta_ad.status.ip_aquired) {
+                sta_ad.status.link_up = sta_ad.status.ip_aquired = Off;
                 status_event_publish((network_flags_t){ .link_up = On, .ip_aquired = On });
             }
             task_add_immediate(report_plain, "WIFI STA DISCONNECTED");
@@ -621,9 +519,9 @@ static void link_sta_status_callback (struct netif *netif)
 
         case CYW43_LINK_FAIL:
         case CYW43_LINK_BADAUTH:
-           *IPAddress = '\0';
-            if(sta_status.ip_aquired) {
-                sta_status.link_up = sta_status.ip_aquired = Off;
+           *sta_ad.ip = '\0';
+            if(sta_ad.status.ip_aquired) {
+                sta_ad.status.link_up = sta_ad.status.ip_aquired = Off;
                 status_event_publish((network_flags_t){ .link_up = On, .ip_aquired = On });
             }
             task_add_immediate(report_plain, "WIFI STA CONNECT FAILED");
@@ -651,7 +549,7 @@ static void link_sta_status_callback (struct netif *netif)
 static bool dhcp = false;
 static void ap_status_event_out (void *data)
 {
-    networking.event(ap_if_name, (network_status_t){ .value = (uint32_t)data });
+    networking.event(ap_ad.if_name, (network_status_t){ .value = (uint32_t)data });
 }
 
 static void ap_status_event_publish (network_flags_t changed)
@@ -670,8 +568,8 @@ static void link_ap_status_callback (struct netif *netif)
 
         case CYW43_LINK_UP:
             if((ap_status.link_up = netif->ip_addr.addr != 0)) {
-                ip4addr_ntoa_r(netif_ip_addr4(netif), IPAddress, IP4ADDR_STRLEN_MAX);
-                start_services();
+                ip4addr_ntoa_r(netif_ip_addr4(netif), ap_ad.ip, IP4ADDR_STRLEN_MAX);
+                start_services(netif, &ap_ad);
           //      services.dns = dns_server_start(netif_default);
                 if(!dhcp_running)
                     dhcp_running = dhcp_start(netif_default) == ERR_OK;
@@ -683,7 +581,7 @@ static void link_ap_status_callback (struct netif *netif)
             break;
 
         case CYW43_LINK_DOWN:
-            *IPAddress = '\0';
+            *ap_ad.ip = '\0';
             ap_status.link_up = ap_status.ip_aquired = Off;
             ap_status_event_publish((network_flags_t){ .link_up = On, .ip_aquired = On });
             task_add_immediate(report_plain, "STA DISCONNECTED");
@@ -701,14 +599,14 @@ static void netif_ap_status_callback (struct netif *netif)
 
         case CYW43_LINK_UP:
             if(netif->ip_addr.addr != 0) {
-                ip4addr_ntoa_r(netif_ip_addr4(netif), IPAddress, IP4ADDR_STRLEN_MAX);
-                start_services();
+                ip4addr_ntoa_r(netif_ip_addr4(netif), ap_ad.ip, IP4ADDR_STRLEN_MAX);
+                start_services(netif, &ap_ad);
             }
             task_add_immediate(report_plain, "WIFI AP READY");
             break;
 
         case CYW43_LINK_DOWN:
-            *IPAddress = '\0';
+            *ap_ad.ip = '\0';
             task_add_immediate(report_plain, "WIFI STA DISCONNECTED");
             break;
 
@@ -729,23 +627,10 @@ static inline void get_addr (ip4_addr_t *addr, char *ip)
     memcpy(addr, ip, sizeof(ip4_addr_t));
 }
 
-static void init_settings (int itf, network_settings_t *settings)
+static void init_settings (int itf, network_settings_t *adapter, network_settings_t *settings)
 {
     cyw43_if = itf;
-    memcpy(&network, settings, sizeof(network_settings_t));
-
-    if(network.telnet_port == 0)
-        network.telnet_port = NETWORK_TELNET_PORT;
-    if(network.websocket_port == 0)
-        network.websocket_port = NETWORK_WEBSOCKET_PORT;
-    if(network.http_port == 0)
-        network.http_port = NETWORK_HTTP_PORT;
-    if(network.ftp_port == 0)
-        network.ftp_port = NETWORK_FTP_PORT;
-#if MQTT_ENABLE
-    if(network.mqtt.port == 0)
-        network.mqtt.port = NETWORK_MQTT_PORT;
-#endif
+    memcpy(adapter, settings, sizeof(network_settings_t));
 }
 
 bool wifi_start (void)
@@ -770,7 +655,7 @@ bool wifi_start (void)
 
     if(wifi.mode == WiFiMode_AP && *wifi.ap.ssid) {
 
-        init_settings(CYW43_ITF_AP, &wifi.ap.network);
+        init_settings(CYW43_ITF_AP, &ap_ad.cfg, &wifi.ap.network);
 
         cyw43_arch_enable_ap_mode(wifi.ap.ssid,
                                    *wifi.ap.password ? wifi.ap.password : NULL,
@@ -778,21 +663,21 @@ bool wifi_start (void)
 
 //        struct netif *ap = &cyw43_state.netif[CYW43_ITF_AP];
 #if LWIP_NETIF_HOSTNAME
-        netif_set_hostname(netif_default, network.hostname);
+        netif_set_hostname(netif_default, ap_ad.cfg.hostname);
 #endif
         netif_set_status_callback(netif_default, netif_ap_status_callback);
         netif_set_link_callback(netif_default, link_ap_status_callback);
 
         ip4_addr_t gw, mask;
 
-        get_addr(&gw, network.ip);
-        get_addr(&mask, network.mask);
+        get_addr(&gw, ap_ad.cfg.ip);
+        get_addr(&mask, ap_ad.cfg.mask);
 
         dhcp = dhcp_server_init(&dhcp_server, &gw, &mask);
 //    dns_server_t dns_server;
 //    dns_server_init(&dns_server, netif_default, &gw);
 
-        netif_index_to_name(1, ap_if_name);
+        netif_index_to_name(1, ap_ad.if_name);
 
         ap_status.interface_up = On;
         ap_status_event_publish((network_flags_t){ .interface_up = On });
@@ -802,26 +687,36 @@ bool wifi_start (void)
 
     if(wifi.mode == WiFiMode_STA && *wifi.sta.ssid) {
 
-        init_settings(CYW43_ITF_STA, &wifi.sta.network);
+        init_settings(CYW43_ITF_STA, &sta_ad.cfg, &wifi.sta.network);
 
         cyw43_arch_enable_sta_mode();
 
 #if LWIP_NETIF_HOSTNAME
-        netif_set_hostname(netif_default, network.hostname);
+        netif_set_hostname(netif_default, sta_ad.cfg.hostname);
 #endif
-        netif_index_to_name(1, sta_if_name);
+        netif_index_to_name(1, sta_ad.if_name);
 
-        sta_status.interface_up = On;
+        sta_ad.status.interface_up = On;
         status_event_publish((network_flags_t){ .interface_up = On });
 
         netif_set_status_callback(netif_default, netif_sta_status_callback);
         netif_set_link_callback(netif_default, link_sta_status_callback);
 
+#if LWIP_ALTCP_TLS
+        if(!(sta_ad.tls = networking_tls_config()))
+            task_run_on_startup(report_warning, "Failed to setup secure networking!");
+#endif
+
         if((ret = cyw43_arch_wifi_connect_bssid_async(wifi.sta.ssid,
-                                                    networking_ismemnull(wifi.ap.bssid, sizeof(bssid_t)) ? NULL : wifi.ap.bssid,
-                                                     *wifi.sta.password ? wifi.sta.password : NULL,
-                                                      *wifi.sta.password ? CYW43_AUTH_WPA2_MIXED_PSK : CYW43_AUTH_OPEN)) != 0)
+                                                       networking_ismemnull(wifi.ap.bssid, sizeof(bssid_t)) ? NULL : wifi.ap.bssid,
+                                                        *wifi.sta.password ? wifi.sta.password : NULL,
+                                                         *wifi.sta.password ? CYW43_AUTH_WPA2_MIXED_PSK : CYW43_AUTH_OPEN)) != 0)
             task_run_on_startup(report_plain, "WIFI STARTUP FAILED");
+
+#if SNTP_ENABLE
+        networking_start_sntp(&sta_ad.cfg);
+#endif
+
     }
 
 #if PICO_CYW43_ARCH_POLL
@@ -865,7 +760,7 @@ bool wifi_ap_connect (char *ssid, char *password)
 
 bool wifi_stop (void)
 {
-    stop_services();
+    networking_stop_services(netif_default, &sta_ad);
 
     cyw43_arch_deinit();
 
@@ -1125,6 +1020,15 @@ static const setting_detail_t ethernet_settings[] = {
 #if WEBSOCKET_ENABLE
     { Setting_WebSocketPort3, Group_Networking, "Websocket port", NULL, Format_Integer, "####0", "1", "65535", Setting_NonCoreFn, wifi_set_int, wifi_get_int, NULL, { .reboot_required = On } },
 #endif
+#if SNTP_ENABLE
+    { Setting_NTPServerURI, Group_Networking, "NTP server 1", NULL, Format_String, "x(64)", NULL, "64", Setting_NonCore, wifi.sta.network.ntp_server[0], NULL, NULL, { .reboot_required = On } },
+#if SNTP_MAX_SERVERS > 1
+    { Setting_NTPServerURI_2, Group_Networking, "NTP server 2", NULL, Format_String, "x(64)", NULL, "64", Setting_NonCore, wifi.sta.network.ntp_server[1], NULL, NULL, { .reboot_required = On } },
+#endif
+#if SNTP_MAX_SERVERS > 2
+    { Setting_NTPServerURI_3, Group_Networking, "NTP server 3", NULL, Format_String, "x(64)", NULL, "64", Setting_NonCore, wifi.sta.network.ntp_server[2], NULL, NULL, { .reboot_required = On } },
+#endif
+#endif
 #if MQTT_ENABLE
     { Setting_MQTTBrokerIpAddress, Group_Networking, "MQTT broker IP Address", NULL, Format_IPv4, NULL, NULL, NULL, Setting_NonCoreFn, wifi_set_ip, wifi_get_ip, NULL, { .reboot_required = On } },
     { Setting_MQTTBrokerPort, Group_Networking, "MQTT broker port", NULL, Format_Int16, "####0", "1", "65535", Setting_NonCore, &wifi.sta.network.mqtt.port, NULL, NULL, { .reboot_required = On } },
@@ -1171,6 +1075,15 @@ static const setting_descr_t ethernet_settings_descr[] = {
     { Setting_WebSocketPort3, "Websocket port number listening for incoming connections."
                               "NOTE: WebUI requires this to be HTTP port number + 1."
     },
+#endif
+#if SNTP_ENABLE
+    { Setting_NTPServerURI, "Address of time server 1." },
+#if SNTP_MAX_SERVERS > 1
+    { Setting_NTPServerURI_2, "Address of time server 2." },
+#endif
+#if SNTP_MAX_SERVERS > 2
+    { Setting_NTPServerURI_3, "Address of time server 3." },
+#endif
 #endif
 #if MQTT_ENABLE
     { Setting_MQTTBrokerIpAddress, "IP address for remote MQTT broker. Set to 0.0.0.0 to disable connection." },
@@ -1232,6 +1145,17 @@ static void wifi_settings_restore (void)
 
     if(ip4addr_aton(NETWORK_AP_MASK, &addr) == 1)
         set_addr(wifi.ap.network.mask, &addr);
+
+#if SNTP_ENABLE
+    strcpy(wifi.ap.network.ntp_server[0], SNTP_SERVER_ADDR0);
+#if SNTP_MAX_SERVERS > 1
+    strcpy(wifi.ap.network.ntp_server[1], SNTP_SERVER_ADDR1);
+#endif
+#if SNTP_MAX_SERVERS > 2
+    strcpy(wifi.ap.network.ntp_server[2], SNTP_SERVER_ADDR2);
+#endif
+#endif
+
 
 #endif
 
