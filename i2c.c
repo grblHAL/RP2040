@@ -33,6 +33,10 @@
 #define MAX_PAGE_SIZE 64
 #define I2C_MAX_TSIZE 256
 
+#ifndef I2C_CLOCK
+#define I2C_CLOCK 100000UL
+#endif
+
 #define I2CN_PORT(port) I2Cn(port)
 #define I2Cn(port) i2c##port
 #define I2CN_IRQ(port) I2Cirq(port)
@@ -105,7 +109,7 @@ i2c_cap_t i2c_start (void)
 
     i2c_cfg_pin(I2C_SDA);
     i2c_cfg_pin(I2C_SCL);
-    i2c_init(QI2C_PORT, 100000UL);
+    i2c_init(QI2C_PORT, I2C_CLOCK);
 
     static const periph_pin_t scl = {
         .function = Output_SCK,
