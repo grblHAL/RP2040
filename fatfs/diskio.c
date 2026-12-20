@@ -320,7 +320,12 @@ BYTE send_cmd (
     BYTE n, res;
 
 
-    if (wait_ready() != 0xFF) return 0xFF;
+    /* Do not wait for ready before CMD0: until the card is in SPI mode its DO line is
+       undefined and may be held low, the wait would then prevent CMD0 from ever being sent. */
+    if (cmd == CMD0)
+        rcvr_spi();
+    else if (wait_ready() != 0xFF)
+        return 0xFF;
 
     /* Send command packet */
     xmit_spi(cmd);                        /* Command */
@@ -418,7 +423,13 @@ DSTATUS disk_initialize (
     SELECT();                /* CS = L */
 
     ty = 0;
-    if (send_cmd(CMD0, 0) == 1) {            /* Enter Idle state */
+    Timer1 = 50;                            /* Retry CMD0 for up to 500 ms */
+    while ((n = send_cmd(CMD0, 0)) != 1 && Timer1) {
+        DESELECT();
+        rcvr_spi();                         /* Extra clocks with CS high to resync the card */
+        SELECT();
+    }
+    if (n == 1) {                           /* Enter Idle state */
         Timer1 = 100;                        /* Initialization timeout of 1000 msec */
         if (send_cmd(CMD8, 0x1AA) == 1) {    /* SDC Ver2+ */
             for (n = 0; n < 4; n++) ocr[n] = rcvr_spi();
@@ -442,6 +453,17 @@ DSTATUS disk_initialize (
             } while (Timer1);
             if (!Timer1 || send_cmd(CMD16, 512) != 0)    /* Select R/W block length */
                 ty = 0;
+        }
+    }
+
+    /* Confirm the addressing mode from the CSD structure version: v1.0 = byte addressed (SDSC),
+       v2.0 = block addressed (SDHC/SDXC). */
+    if (ty & 2) {
+        BYTE csd[16];
+        if (send_cmd(CMD9, 0) == 0 && rcvr_datablock(csd, 16)) switch (csd[0] >> 6) {
+            case 0: ty &= ~4; break;
+            case 1:
+            case 2: ty |= 4; break;
         }
     }
 

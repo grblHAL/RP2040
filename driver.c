@@ -2718,6 +2718,10 @@ static bool driver_setup (settings_t *settings)
 
 #if SDCARD_ENABLE
     sdcard_init();
+  #if ETHERNET_ENABLE
+    // Card shares the SPI bus with the WizNet chip: switch it to SPI mode before any ethernet traffic.
+    sdcard_getfs();
+  #endif
 #elif LITTLEFS_ENABLE
     fs_macros_init();
 #endif

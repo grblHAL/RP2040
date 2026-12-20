@@ -82,6 +82,7 @@ spi_cap_t spi_start (spi_slave_t *device)
         gpio_set_function(SPI_SCK_PIN, GPIO_FUNC_SPI);
         gpio_set_function(SPI_MISO_PIN, GPIO_FUNC_SPI);
         gpio_set_function(SPI_MOSI_PIN, GPIO_FUNC_SPI);
+        gpio_pull_up(SPI_MISO_PIN); // default is pull down, an idle SD card must read as 0xFF
 
         hal.periph_port.register_pin(&sck);
         hal.periph_port.register_pin(&sdi);
