@@ -50,7 +50,7 @@ static inline uint_fast8_t get_jog_input (void)
     uint_fast8_t idx = 4, map = 0;
 
     do {
-        if(hal.port.wait_on_input(Port_Digital, jog_ports[--idx], WaitMode_Immediate, 0.0f))
+        if(ioport_wait_on_input(Port_Digital, jog_ports[--idx], WaitMode_Immediate, 0.0f))
           map |= 1;
         if(idx)
           map <<= 1;
@@ -109,8 +109,8 @@ static void set_pen_status (void *data)
 
 static int64_t pen_changed (alarm_id_t id, void *map)
 {
-    online = hal.port.wait_on_input(Port_Digital, online_port, WaitMode_Immediate, 0.0f) == 0;
-    pen_status = (online && hal.port.wait_on_input(Port_Digital, pen_down_port, WaitMode_Immediate, 0.0f) != 1) ? Pen_Down : Pen_Up;
+    online = ioport_wait_on_input(Port_Digital, online_port, WaitMode_Immediate, 0.0f) == 0;
+    pen_status = (online && ioport_wait_on_input(Port_Digital, pen_down_port, WaitMode_Immediate, 0.0f) != 1) ? Pen_Down : Pen_Up;
     debouncing = false;
     if(pen_status != get_pen_status())
         protocol_enqueue_foreground_task(set_pen_status, NULL);
@@ -138,35 +138,35 @@ static void online_irq_handler (uint8_t port, bool state)
 
 static void register_handlers (void *data)
 {
-    hal.port.digital_out(panel_reset_port, 0);
+    ioport_digital_out(panel_reset_port, 0);
 
-    hal.port.register_interrupt_handler(jog_ports[0], IRQ_Mode_Change, jog_irq_handler);
-    hal.port.register_interrupt_handler(jog_ports[1], IRQ_Mode_Change, jog_irq_handler);
-    hal.port.register_interrupt_handler(jog_ports[2], IRQ_Mode_Change, jog_irq_handler);
-    hal.port.register_interrupt_handler(jog_ports[3], IRQ_Mode_Change, jog_irq_handler);
-    hal.port.register_interrupt_handler(pen_down_port, IRQ_Mode_Change, pen_irq_handler);
-    hal.port.register_interrupt_handler(online_port, IRQ_Mode_Change, online_irq_handler);
+    ioport_enable_irq(jog_ports[0], IRQ_Mode_Change, jog_irq_handler);
+    ioport_enable_irq(jog_ports[1], IRQ_Mode_Change, jog_irq_handler);
+    ioport_enable_irq(jog_ports[2], IRQ_Mode_Change, jog_irq_handler);
+    ioport_enable_irq(jog_ports[3], IRQ_Mode_Change, jog_irq_handler);
+    ioport_enable_irq(pen_down_port, IRQ_Mode_Change, pen_irq_handler);
+    ioport_enable_irq(online_port, IRQ_Mode_Change, online_irq_handler);
 
     pen_control(Pen_Up);
     pen_status = get_pen_status();
 
-    online = hal.port.wait_on_input(Port_Digital, online_port, WaitMode_Immediate, 0.0f) == 0;
+    online = ioport_wait_on_input(Port_Digital, online_port, WaitMode_Immediate, 0.0f) == 0;
 }
 
 void board_init (void)
 {
-    hal.port.claim(Port_Digital, Port_Output, &panel_reset_port, "Panel reset");
-    hal.port.digital_out(panel_reset_port, 1);
+    ioport_claim(Port_Digital, Port_Output, &panel_reset_port, "Panel reset");
+    ioport_digital_out(panel_reset_port, 1);
 
-    hal.port.claim(Port_Digital, Port_Output, &pen_led_port, "Pen LED");
-    hal.port.claim(Port_Digital, Port_Output, &alert_led_port, "Alert LED");
+    ioport_claim(Port_Digital, Port_Output, &pen_led_port, "Pen LED");
+    ioport_claim(Port_Digital, Port_Output, &alert_led_port, "Alert LED");
 
-    hal.port.claim(Port_Digital, Port_Input, &jog_ports[0], "Jog Y-");
-    hal.port.claim(Port_Digital, Port_Input, &jog_ports[1], "Jog Y+");
-    hal.port.claim(Port_Digital, Port_Input, &jog_ports[2], "Jog X-");
-    hal.port.claim(Port_Digital, Port_Input, &jog_ports[3], "Jog X+");
-    hal.port.claim(Port_Digital, Port_Input, &pen_down_port, "Pen up/down");
-    hal.port.claim(Port_Digital, Port_Input, &online_port, "Online"); // active low
+    ioport_claim(Port_Digital, Port_Input, &jog_ports[0], "Jog Y-");
+    ioport_claim(Port_Digital, Port_Input, &jog_ports[1], "Jog Y+");
+    ioport_claim(Port_Digital, Port_Input, &jog_ports[2], "Jog X-");
+    ioport_claim(Port_Digital, Port_Input, &jog_ports[3], "Jog X+");
+    ioport_claim(Port_Digital, Port_Input, &pen_down_port, "Pen up/down");
+    ioport_claim(Port_Digital, Port_Input, &online_port, "Online"); // active low
 
     protocol_enqueue_foreground_task(register_handlers, NULL); // delay interrupt enable until startup comple
 }
@@ -239,12 +239,12 @@ void x_select_pen (uint_fast16_t pen)
 
 void pen_led (bool on)
 {
-    hal.port.digital_out(pen_led_port, !on);
+    ioport_digital_out(pen_led_port, !on);
 }
 
 void alert_led (bool on)
 {
-    hal.port.digital_out(alert_led_port, on);
+    ioport_digital_out(alert_led_port, on);
 }
 
 #endif

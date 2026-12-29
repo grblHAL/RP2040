@@ -59,13 +59,13 @@ typedef struct {
 static motor_pins_t fault_signals = {};
 static bool fault_confirm_pending = false;
 
-bool input_add_expander_pin (xbar_t *input)
+bool input_add_expander_pin (uint8_t port, xbar_t *input)
 {
     bool ok;
 
     if((ok = xbar_is_motor_fault_in(input->function))) {
         fault_signals.motor[fault_signals.n_pins].pin = (xbar_t)*input;
-        fault_signals.motor[fault_signals.n_pins].port = IOPORT_UNASSIGNED;
+        fault_signals.motor[fault_signals.n_pins].port = port;
         fault_signals.motor[fault_signals.n_pins++].axis = xbar_fault_pin_to_axis(input->function);
     }
 
@@ -137,7 +137,7 @@ static void find_fault_ports (void)
     uint_fast8_t idx, port = N_AUX_DIN_MAX;
 
     do {
-        if((info = hal.port.get_pin_info(Port_Digital, Port_Input, --port)) && info->cap.external && xbar_is_motor_fault_in(info->function)) {
+        if((info = ioport_get_info(Port_Digital, Port_Input, --port)) && info->cap.external && xbar_is_motor_fault_in(info->function)) {
             for(idx = 0; idx < fault_signals.n_pins; idx++) {
                 if(fault_signals.motor[idx].pin.pin == info->pin)
                     fault_signals.motor[idx].port = port;

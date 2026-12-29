@@ -1758,7 +1758,7 @@ static void aux_irq_handler (uint8_t port, bool state)
         }
         signals.mask |= aux_in->signal.mask;
         if(aux_in->irq_mode == IRQ_Mode_Change)
-            signals.deasserted = hal.port.wait_on_input(Port_Digital, aux_in->port, WaitMode_Immediate, 0.0f) == 0;
+            signals.deasserted = ioport_wait_on_input(Port_Digital, aux_in->port, WaitMode_Immediate, 0.0f) == 0;
     }
 
     if(signals.mask) {
@@ -1774,7 +1774,7 @@ __attribute__((weak)) void motor_fault_add_pin (input_signal_t *input, xbar_t *p
 }
 
 #ifdef USE_EXPANDERS
-__attribute__((weak)) bool input_add_expander_pin (xbar_t *pin)
+__attribute__((weak)) bool input_add_expander_pin (uint8_t port, xbar_t *pin)
 {
     return false;
 }
@@ -1786,7 +1786,7 @@ static bool aux_claim_explicit (aux_ctrl_t *aux_ctrl)
 
 #ifdef USE_EXPANDERS
     if(aux_ctrl->gpio.port == (void *)EXPANDER_PORT)
-        return input_add_expander_pin((xbar_t *)aux_ctrl->input);
+        return input_add_expander_pin(aux_ctrl->port, (xbar_t *)aux_ctrl->input);
 #endif
 
     if(aux_ctrl->input == NULL) {
@@ -2904,8 +2904,8 @@ void board_ports_init (void)
     xbar_t *se;
     uint8_t port = 0;
 
-    if(hal.port.claim(Port_Analog, Port_Output, &port, "")) {
-        se = hal.port.get_pin_info(Port_Analog, Port_Output, port);
+    if(ioport_claim(Port_Analog, Port_Output, &port, "")) {
+        se = ioport_get_info(Port_Analog, Port_Output, port);
         se->set_function(se, Output_StepperEnable);
         memcpy(&st_enable, se, sizeof(xbar_t));
     }*/
